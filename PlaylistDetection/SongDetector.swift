@@ -91,7 +91,24 @@ final class SongDetector {
                     switch result {
                     case let .match(match):
                         guard let item = match.mediaItems.first else { break }
-                        print("[\(Date.now.formatted(date: .omitted, time: .standard))] Detected song: \(item.title ?? "Unknown Title") — \(item.artist ?? "Unknown Artist")")
+                        print("""
+                        [\(Date.now.formatted(date: .omitted, time: .standard))] Detected song: \(item.title ?? "Unknown Title") — \(item.artist ?? "Unknown Artist")
+                          subtitle: \(item.subtitle ?? "-")
+                          album: \(item.albumName ?? "-")
+                          genres: \(item.genres.isEmpty ? "-" : item.genres.joined(separator: ", "))
+                          isrc: \(item.isrc ?? "-")
+                          shazamID: \(item.shazamID ?? "-")
+                          appleMusicID: \(item.appleMusicID ?? "-")
+                          appleMusicURL: \(item.appleMusicURL?.absoluteString ?? "-")
+                          webURL: \(item.webURL?.absoluteString ?? "-")
+                          artworkURL: \(item.artworkURL?.absoluteString ?? "-")
+                          videoURL: \(item.videoURL?.absoluteString ?? "-")
+                          explicitContent: \(item.explicitContent)
+                          creationDate: \(item.creationDate?.formatted() ?? "-")
+                          matchOffset: \(item.matchOffset)
+                          predictedCurrentMatchOffset: \(item.predictedCurrentMatchOffset)
+                          frequencySkew: \(item.frequencySkew)
+                        """)
                         currentMatch = item
                         
                         if detectedSongs.contains(where: { $0.shazamID == item.shazamID }) {
@@ -111,21 +128,36 @@ final class SongDetector {
                     case let .error(error, _):
                         if let shError = error as? SHError {
                             print("Detection error \(shError.code) \(shError.localizedDescription)")
+                            // Detection error SHErrorCode(rawValue: 201) The operation couldn’t be completed. (com.apple.ShazamKit error 201.)
+                            
                             // TODO: handle the error properly, 202 should be shazam catalog not added to idnetifier
                             switch shError.code {
-                            case .matchAttemptFailed:
+                            // invalidAudioFormat 100
+                            // audioDiscontinuity 101
+                            case .signatureInvalid: // 200
+                                errorMessage = "Couldn't generate a signature — the audio may be silent."
+                            case .signatureDurationInvalid: // 201
+                                // NOTE: this happens when no audio is detected for more than x seconds.
+                                errorMessage = "The captured audio was too short or too long to match."
+                                
+                            case .matchAttemptFailed: // 202
                                 errorMessage = """
                                 Couldn't reach the Shazam catalog. Check your network, and verify \
                                 that ShazamKit is enabled for this App ID in the developer portal.
                                 """
-                            case .signatureInvalid:
-                                errorMessage = "Couldn't generate a signature — the audio may be silent."
-                            case .signatureDurationInvalid:
-                                errorMessage = "The captured audio was too short or too long to match."
+                            // customCatalogInvalid 300
+                            // customCatalogInvalidURL 301
+                            // mediaLibrarySyncFailed 400
+                            // internalError 500
+
                             default:
+                  
                                 errorMessage = shError.localizedDescription
                             }
                         } else {
+                            print("Unkown Error \(error.localizedDescription)")
+                            // Unkown Error The operation couldn’t be completed. (com.apple.ShazamCore error 102.)
+
                             errorMessage = error.localizedDescription
                         }
                         stopListening()
@@ -198,6 +230,14 @@ final class SongDetector {
         guard status == noErr else {
             throw DetectionError.inputUnavailable
         }
+    }
+}
+
+extension SHMediaItem {
+    /// ShazamKit has no public album property; catalog matches carry the album
+    /// under this undocumented key, so it may be missing.
+    var albumName: String? {
+        self[SHMediaItemProperty("sh_albumName")] as? String
     }
 }
 

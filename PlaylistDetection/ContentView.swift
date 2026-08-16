@@ -1,8 +1,10 @@
 import ShazamKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @State private var detector = SongDetector()
+    @State private var isExportingCSV = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -104,9 +106,22 @@ struct ContentView: View {
                     .font(.title3.bold())
                 Spacer()
                 if !detector.detectedSongs.isEmpty {
+                    Button("Export CSV") {
+                        isExportingCSV = true
+                    }
                     Button("Clear") {
                         detector.clearDetectedSongs()
                     }
+                }
+            }
+            .fileExporter(
+                isPresented: $isExportingCSV,
+                document: CSVDocument(text: csv(for: detector.detectedSongs)),
+                contentType: .commaSeparatedText,
+                defaultFilename: "Detected Songs"
+            ) { result in
+                if case let .failure(error) = result {
+                    print("CSV export failed: \(error.localizedDescription)")
                 }
             }
 
@@ -131,10 +146,16 @@ struct ContentView: View {
 
                         if let url = song.appleMusicURL {
                             Link(destination: url) {
-                                Image(systemName: "arrow.up.right.square")
+                                Image(systemName: "music.note")
                             }
                             .help("Open in Apple Music")
                         }
+                        if let url = song.webURL {
+                             Link(destination: url) {
+                                 Image(systemName: "arrow.up.right.square")
+                             }
+                             .help("Open in web")
+                         }
                     }
                     .padding(.vertical, 2)
                 }
@@ -156,6 +177,46 @@ struct ContentView: View {
         .frame(width: size, height: size)
         .background(.quaternary)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func csv(for songs: [SHMatchedMediaItem]) -> String {
+        var rows = ["Title,Artist,Album,ShazamID,ISRC"]
+        for song in songs {
+            let fields = [song.title ?? "", song.artist ?? "", song.albumName ?? "", song.shazamID ?? "", song.isrc ?? ""]
+            rows.append(fields.map(csvEscaped).joined(separator: ","))
+        }
+        return rows.joined(separator: "\n")
+    }
+
+    /// Wraps a field in quotes when it contains a comma, quote, or newline, per RFC 4180.
+    private func csvEscaped(_ field: String) -> String {
+        guard field.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else {
+            return field
+        }
+        return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+}
+
+/// A plain-text CSV file for `fileExporter`.
+private struct CSVDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.commaSeparatedText]
+
+    var text: String
+
+    init(text: String) {
+        self.text = text
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents,
+              let text = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.text = text
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }
 
