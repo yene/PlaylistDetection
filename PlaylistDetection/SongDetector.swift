@@ -1,14 +1,33 @@
+//
+//  SongDetector.swift
+//  PlaylistDetection
+//
+
+import AudioToolbox
+import AVFAudio
 import Foundation
 import Observation
 import ShazamKit
 
-/// Listens to the microphone and identifies songs using the Shazam catalog.
+/// Listens to an audio input and identifies songs using the Shazam catalog.
 @MainActor
 @Observable
 final class SongDetector {
     enum State: Equatable {
         case idle
         case listening
+    }
+
+    enum DetectionError: LocalizedError {
+        case microphoneAccessDenied
+        case inputUnavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .microphoneAccessDenied: "Microphone access was denied."
+            case .inputUnavailable: "The selected audio input is unavailable."
+            }
+        }
     }
 
     private(set) var state: State = .idle
@@ -21,8 +40,32 @@ final class SongDetector {
 
     private(set) var errorMessage: String?
 
-    private let session = SHManagedSession()
+    /// The audio input devices currently available for recording.
+    private(set) var availableInputs: [AudioInputDevice] = []
+
+    /// The input to record from; `nil` uses the system default input.
+    var selectedInput: AudioInputDevice?
+
+    private let session = SHSession()
+    private let audioEngine = AVAudioEngine()
     private var detectionTask: Task<Void, Never>?
+
+    /// The audio recorded per match attempt; the Shazam catalog accepts 3–12 second query signatures.
+    private let attemptDuration: Duration = .seconds(6)
+
+    /// The pause after a successful detection before the next match attempt.
+    private let matchCooldown: Duration = .seconds(10)
+
+    init() {
+        refreshAvailableInputs()
+    }
+
+    func refreshAvailableInputs() {
+        availableInputs = AudioInputDevice.allInputs()
+        if let selectedInput, !availableInputs.contains(selectedInput) {
+            self.selectedInput = nil
+        }
+    }
 
     func startListening() {
         guard state == .idle else { return }
@@ -30,38 +73,63 @@ final class SongDetector {
         state = .listening
 
         detectionTask = Task {
-            await session.prepare()
+            guard await AVAudioApplication.requestRecordPermission() else {
+                errorMessage = DetectionError.microphoneAccessDenied.errorDescription
+                stopListening()
+                return
+            }
 
-            for await result in session.results {
-                switch result {
-                case let .match(match):
-                    guard let item = match.mediaItems.first else { break }
-                    print("[\(Date.now.formatted(date: .omitted, time: .standard))] Detected song: \(item.title ?? "Unknown Title") — \(item.artist ?? "Unknown Artist")")
-                    currentMatch = item
+            while !Task.isCancelled {
+                do {
+                    let signature = try await recordSignature()
+                    let result = await session.result(from: signature)
 
-                    if !detectedSongs.contains(where: { $0.shazamID == item.shazamID }) {
-                        detectedSongs.append(item)
-                    }
-                case .noMatch:
-                    currentMatch = nil
-                case let .error(error, _):
-                    if let shError = error as? SHError {
-                        switch shError.code {
-                        case .matchAttemptFailed:
-                            errorMessage = """
-                            Couldn't reach the Shazam catalog. Check your network, and verify \
-                            that ShazamKit is enabled for this App ID in the developer portal.
-                            """
-                        case .signatureInvalid:
-                            errorMessage = "Couldn't generate a signature — the audio may be silent."
-                        case .signatureDurationInvalid:
-                            errorMessage = "The captured audio was too short or too long to match."
-                        default:
-                            errorMessage = shError.localizedDescription
+                    switch result {
+                    case let .match(match):
+                        guard let item = match.mediaItems.first else { break }
+                        print("[\(Date.now.formatted(date: .omitted, time: .standard))] Detected song: \(item.title ?? "Unknown Title") — \(item.artist ?? "Unknown Artist")")
+                        currentMatch = item
+                        
+                        if detectedSongs.contains(where: { $0.shazamID == item.shazamID }) {
+                            if detectedSongs.last?.shazamID != item.shazamID {
+                                print("Detected song already added, we may reached the end of the playlist and want to stop")
+                                stopListening()
+                            }
+                        } else {
+                            detectedSongs.append(item)
                         }
-                    } else {
-                        errorMessage = error.localizedDescription
+
+                        // Pause before the next match attempt; exits early if cancelled.
+                        try await Task.sleep(for: matchCooldown)
+                    case .noMatch:
+                        currentMatch = nil
+                    case let .error(error, _):
+                        if let shError = error as? SHError {
+                            print("Detection error \(shError.code) \(shError.localizedDescription)")
+                            // TODO: handle the error properly, 202 should be shazam catalog not added to idnetifier
+                            switch shError.code {
+                            case .matchAttemptFailed:
+                                errorMessage = """
+                                Couldn't reach the Shazam catalog. Check your network, and verify \
+                                that ShazamKit is enabled for this App ID in the developer portal.
+                                """
+                            case .signatureInvalid:
+                                errorMessage = "Couldn't generate a signature — the audio may be silent."
+                            case .signatureDurationInvalid:
+                                errorMessage = "The captured audio was too short or too long to match."
+                            default:
+                                errorMessage = shError.localizedDescription
+                            }
+                        } else {
+                            errorMessage = error.localizedDescription
+                        }
+                        stopListening()
+                        return
                     }
+                } catch is CancellationError {
+                    break
+                } catch {
+                    errorMessage = error.localizedDescription
                     stopListening()
                     return
                 }
@@ -72,12 +140,102 @@ final class SongDetector {
     func stopListening() {
         detectionTask?.cancel()
         detectionTask = nil
-        session.cancel()
+        audioEngine.stop()
         currentMatch = nil
         state = .idle
     }
 
     func clearDetectedSongs() {
         detectedSongs.removeAll()
+    }
+
+    /// Records one window of audio from the selected input and converts it into a query signature.
+    private func recordSignature() async throws -> SHSignature {
+        let inputNode = audioEngine.inputNode
+        if let selectedInput {
+            try setInputDevice(selectedInput.id, on: inputNode)
+        }
+
+        let inputFormat = inputNode.inputFormat(forBus: 0)
+        guard inputFormat.channelCount > 0, let collector = SignatureCollector(inputFormat: inputFormat) else {
+            throw DetectionError.inputUnavailable
+        }
+
+        inputNode.installTap(onBus: 0, bufferSize: 8192, format: inputFormat) { buffer, _ in
+            collector.append(buffer)
+        }
+        defer {
+            inputNode.removeTap(onBus: 0)
+            audioEngine.stop()
+        }
+
+        audioEngine.prepare()
+        try audioEngine.start()
+        try await Task.sleep(for: attemptDuration)
+        return collector.signature()
+    }
+
+    /// Points the engine's input unit at a specific Core Audio device.
+    private func setInputDevice(_ deviceID: AudioDeviceID, on node: AVAudioInputNode) throws {
+        guard let audioUnit = node.audioUnit else {
+            throw DetectionError.inputUnavailable
+        }
+
+        var deviceID = deviceID
+        let status = AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &deviceID,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard status == noErr else {
+            throw DetectionError.inputUnavailable
+        }
+    }
+}
+
+/// Converts tapped audio buffers to a ShazamKit-compatible format and accumulates them
+/// into a signature generator. Marked `@unchecked Sendable` because access is serialized
+/// by construction: the audio tap is the only writer, and `signature()` is only called
+/// after the tap is removed.
+private final class SignatureCollector: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private let outputFormat: AVAudioFormat
+    private let generator = SHSignatureGenerator()
+
+    init?(inputFormat: AVAudioFormat) {
+        guard let outputFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
+              let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+            return nil
+        }
+        self.outputFormat = outputFormat
+        self.converter = converter
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        let ratio = outputFormat.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 16
+        guard let converted = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return }
+
+        var provided = false
+        var conversionError: NSError?
+        converter.convert(to: converted, error: &conversionError) { _, status in
+            if provided {
+                status.pointee = .noDataNow
+                return nil
+            }
+            provided = true
+            status.pointee = .haveData
+            return buffer
+        }
+
+        guard conversionError == nil, converted.frameLength > 0 else { return }
+        try? generator.append(converted, at: nil)
+    }
+
+    func signature() -> SHSignature {
+        generator.signature()
     }
 }

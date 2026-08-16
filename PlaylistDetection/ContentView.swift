@@ -8,6 +8,8 @@ struct ContentView: View {
         VStack(spacing: 16) {
             currentMatchSection
 
+            inputPicker
+
             listenButton
 
             if let errorMessage = detector.errorMessage {
@@ -52,6 +54,25 @@ struct ContentView: View {
             }
             .padding()
         }
+    }
+
+    private var inputPicker: some View {
+        HStack {
+            Picker("Audio Input", selection: $detector.selectedInput) {
+                Text("System Default").tag(nil as AudioInputDevice?)
+                ForEach(detector.availableInputs) { input in
+                    Text(input.name).tag(Optional(input))
+                }
+            }
+
+            Button {
+                detector.refreshAvailableInputs()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .help("Refresh available inputs")
+        }
+        .disabled(detector.state == .listening)
     }
 
     private var listenButton: some View {
