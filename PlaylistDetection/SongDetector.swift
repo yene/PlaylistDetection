@@ -46,6 +46,10 @@ final class SongDetector {
     /// The input to record from; `nil` uses the system default input.
     var selectedInput: AudioInputDevice?
 
+    /// Stops listening when a previously detected song plays again,
+    /// which indicates the playlist has looped back to the start.
+    var stopWhenSongRepeats = false
+
     private let session = SHSession()
     private let audioEngine = AVAudioEngine()
     private var detectionTask: Task<Void, Never>?
@@ -91,9 +95,10 @@ final class SongDetector {
                         currentMatch = item
                         
                         if detectedSongs.contains(where: { $0.shazamID == item.shazamID }) {
-                            if detectedSongs.last?.shazamID != item.shazamID {
+                            if stopWhenSongRepeats, detectedSongs.last?.shazamID != item.shazamID {
                                 print("Detected song already added, we may reached the end of the playlist and want to stop")
                                 stopListening()
+                                return
                             }
                         } else {
                             detectedSongs.append(item)

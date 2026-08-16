@@ -10,6 +10,10 @@ struct ContentView: View {
 
             inputPicker
 
+            Toggle("Stop detection when song plays twice", isOn: $detector.stopWhenSongRepeats)
+                .toggleStyle(.checkbox)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
             listenButton
 
             if let errorMessage = detector.errorMessage {
