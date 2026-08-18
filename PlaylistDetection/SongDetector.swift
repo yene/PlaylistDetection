@@ -66,7 +66,7 @@ final class SongDetector {
     private let attemptDuration: Duration = .seconds(6)
 
     /// The pause after a successful detection before the next match attempt.
-    private let matchCooldown: Duration = .seconds(10)
+    private let matchCooldown: Duration = .seconds(30)
 
     init() {
         refreshAvailableInputs()
@@ -165,8 +165,10 @@ final class SongDetector {
                         } else {
                             print("Unkown Error \(error.localizedDescription)")
                             // Unkown Error The operation couldn’t be completed. (com.apple.ShazamCore error 102.)
-
-                            errorMessage = error.localizedDescription
+                            errorMessage = error.localizedDescription + "Restarting listening..."
+                            stopListening()
+                            startListening()
+                            return
                         }
                         stopListening()
                         return
