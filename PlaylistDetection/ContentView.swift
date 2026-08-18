@@ -12,6 +12,8 @@ struct ContentView: View {
 
             inputPicker
 
+            inputLevelMeter
+
             Toggle("Stop detection when song plays twice", isOn: $detector.stopWhenSongRepeats)
                 .toggleStyle(.checkbox)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -79,6 +81,28 @@ struct ContentView: View {
             .help("Refresh available inputs")
         }
         .disabled(detector.state == .listening)
+    }
+
+    /// A live input level bar, dimmed between capture windows.
+    private var inputLevelMeter: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "waveform")
+                .foregroundStyle(.secondary)
+
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.quaternary)
+                    Capsule()
+                        .fill(.green)
+                        .frame(width: proxy.size.width * CGFloat(detector.inputLevel))
+                }
+            }
+            .frame(height: 6)
+            .animation(.linear(duration: 0.15), value: detector.inputLevel)
+        }
+        .opacity(detector.isCapturing ? 1 : 0.4)
+        .help(detector.isCapturing ? "Input level" : "Waiting for the next match attempt")
     }
 
     private var listenButton: some View {
@@ -151,11 +175,11 @@ struct ContentView: View {
                             .help("Open in Apple Music")
                         }
                         if let url = song.webURL {
-                             Link(destination: url) {
-                                 Image(systemName: "arrow.up.right.square")
-                             }
-                             .help("Open in web")
-                         }
+                            Link(destination: url) {
+                                Image(systemName: "arrow.up.right.square")
+                            }
+                            .help("Open in web")
+                        }
                     }
                     .padding(.vertical, 2)
                 }
@@ -209,13 +233,14 @@ private struct CSVDocument: FileDocument {
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents,
-              let text = String(data: data, encoding: .utf8) else {
+              let text = String(data: data, encoding: .utf8)
+        else {
             throw CocoaError(.fileReadCorruptFile)
         }
         self.text = text
     }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }

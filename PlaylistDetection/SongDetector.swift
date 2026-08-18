@@ -3,6 +3,7 @@
 //  PlaylistDetection
 //
 
+import Accelerate
 import AudioToolbox
 import AVFAudio
 import Foundation
@@ -39,6 +40,13 @@ final class SongDetector {
     private(set) var detectedSongs: [SHMatchedMediaItem] = []
 
     private(set) var errorMessage: String?
+
+    /// The loudness of the incoming audio (0...1) while a capture window is running.
+    private(set) var inputLevel: Float = 0
+
+    /// Whether audio is being recorded right now; capture windows alternate
+    /// with pauses between match attempts.
+    private(set) var isCapturing = false
 
     /// The audio input devices currently available for recording.
     private(set) var availableInputs: [AudioInputDevice] = []
@@ -110,7 +118,7 @@ final class SongDetector {
                           frequencySkew: \(item.frequencySkew)
                         """)
                         currentMatch = item
-                        
+
                         if detectedSongs.contains(where: { $0.shazamID == item.shazamID }) {
                             if stopWhenSongRepeats, detectedSongs.last?.shazamID != item.shazamID {
                                 print("Detected song already added, we may reached the end of the playlist and want to stop")
@@ -129,17 +137,18 @@ final class SongDetector {
                         if let shError = error as? SHError {
                             print("Detection error \(shError.code) \(shError.localizedDescription)")
                             // Detection error SHErrorCode(rawValue: 201) The operation couldn’t be completed. (com.apple.ShazamKit error 201.)
-                            
+
                             // TODO: handle the error properly, 202 should be shazam catalog not added to idnetifier
                             switch shError.code {
                             // invalidAudioFormat 100
                             // audioDiscontinuity 101
                             case .signatureInvalid: // 200
                                 errorMessage = "Couldn't generate a signature — the audio may be silent."
+
                             case .signatureDurationInvalid: // 201
                                 // NOTE: this happens when no audio is detected for more than x seconds.
                                 errorMessage = "The captured audio was too short or too long to match."
-                                
+
                             case .matchAttemptFailed: // 202
                                 errorMessage = """
                                 Couldn't reach the Shazam catalog. Check your network, and verify \
@@ -151,7 +160,6 @@ final class SongDetector {
                             // internalError 500
 
                             default:
-                  
                                 errorMessage = shError.localizedDescription
                             }
                         } else {
@@ -179,6 +187,8 @@ final class SongDetector {
         detectionTask = nil
         audioEngine.stop()
         currentMatch = nil
+        isCapturing = false
+        inputLevel = 0
         state = .idle
     }
 
@@ -198,16 +208,23 @@ final class SongDetector {
             throw DetectionError.inputUnavailable
         }
 
-        inputNode.installTap(onBus: 0, bufferSize: 8192, format: inputFormat) { buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 8192, format: inputFormat) { [weak self] buffer, _ in
             collector.append(buffer)
+            let level = Self.normalizedLevel(of: buffer)
+            Task { @MainActor in
+                self?.inputLevel = level
+            }
         }
         defer {
             inputNode.removeTap(onBus: 0)
             audioEngine.stop()
+            isCapturing = false
+            inputLevel = 0
         }
 
         audioEngine.prepare()
         try audioEngine.start()
+        isCapturing = true
         try await Task.sleep(for: attemptDuration)
         return collector.signature()
     }
@@ -231,6 +248,18 @@ final class SongDetector {
             throw DetectionError.inputUnavailable
         }
     }
+
+    /// Maps a buffer's RMS loudness onto 0...1, treating -60 dB and below as silence.
+    private nonisolated static func normalizedLevel(of buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let samples = UnsafeBufferPointer(start: channelData[0], count: Int(buffer.frameLength))
+        let rms = vDSP.rootMeanSquare(samples)
+        guard rms > 0 else { return 0 }
+
+        let decibels = 20 * log10(rms)
+        let silenceFloor: Float = -60
+        return min(max((decibels - silenceFloor) / -silenceFloor, 0), 1)
+    }
 }
 
 extension SHMediaItem {
@@ -252,7 +281,8 @@ private final class SignatureCollector: @unchecked Sendable {
 
     init?(inputFormat: AVAudioFormat) {
         guard let outputFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
-              let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+              let converter = AVAudioConverter(from: inputFormat, to: outputFormat)
+        else {
             return nil
         }
         self.outputFormat = outputFormat

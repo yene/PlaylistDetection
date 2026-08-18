@@ -287,6 +287,7 @@
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PlaylistDetection/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Playlist Detection";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "PlaylistDetection listens to the microphone to identify the songs currently playing.";
@@ -335,6 +336,7 @@
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PlaylistDetection/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Playlist Detection";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "PlaylistDetection listens to the microphone to identify the songs currently playing.";
