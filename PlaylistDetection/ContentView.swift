@@ -1,3 +1,4 @@
+import AppKit
 import ShazamKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -167,6 +168,14 @@ struct ContentView: View {
                         }
 
                         Spacer()
+
+                        if let songTitle = song.title, let songArtist = song.artist {
+                            Button("Copy") {
+                                let pasteboard = NSPasteboard.general
+                                pasteboard.clearContents()
+                                pasteboard.setString("\(songTitle) - \(songArtist)", forType: .string)
+                            }
+                        }
 
                         if let url = song.appleMusicURL {
                             Link(destination: url) {

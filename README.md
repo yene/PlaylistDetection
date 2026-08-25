@@ -1,10 +1,11 @@
-#  Playlist Detection
+# Playlist Detection
 App uses Shazam provided built-in to continously detect playing songs and keeps a history.
 User can change input device.
 User can export the songs as JSON or CSV.
 
 # Getting Started
 - Requires an apple account, app registered with Shazam added
+- brew install swiftformat; swiftformat .
 
 # Steps for AI
 1. get basic shazam detection working
