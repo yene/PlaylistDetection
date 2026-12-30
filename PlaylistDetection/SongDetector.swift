@@ -58,6 +58,9 @@ final class SongDetector {
     /// which indicates the playlist has looped back to the start.
     var stopWhenSongRepeats = false
 
+    /// Automatically restarts listening when an error occurs.
+    var keepRetryingOnError = true
+
     private let session = SHSession()
     private let audioEngine = AVAudioEngine()
     private var detectionTask: Task<Void, Never>?
@@ -165,12 +168,16 @@ final class SongDetector {
                         } else {
                             print("Unkown Error \(error.localizedDescription)")
                             // Unkown Error The operation couldn’t be completed. (com.apple.ShazamCore error 102.)
-                            errorMessage = error.localizedDescription + "Restarting listening..."
+                            errorMessage = error.localizedDescription
+                        }
+                        if keepRetryingOnError {
+                            errorMessage = error.localizedDescription + " Restarting listening..."
                             stopListening()
                             startListening()
-                            return
+                        } else {
+                            errorMessage = error.localizedDescription
+                            stopListening()
                         }
-                        stopListening()
                         return
                     }
                 } catch is CancellationError {

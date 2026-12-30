@@ -19,6 +19,10 @@ struct ContentView: View {
                 .toggleStyle(.checkbox)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
+            Toggle("Keep retrying on error", isOn: $detector.keepRetryingOnError)
+                .toggleStyle(.checkbox)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
             listenButton
 
             if let errorMessage = detector.errorMessage {
@@ -121,7 +125,6 @@ struct ContentView: View {
             .frame(maxWidth: .infinity)
         }
         .controlSize(.large)
-        .buttonStyle(.borderedProminent)
     }
 
     private var detectedSongsSection: some View {
