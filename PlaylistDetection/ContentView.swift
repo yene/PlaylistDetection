@@ -126,6 +126,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity)
         }
         .controlSize(.large)
+        .keyboardShortcut(.defaultAction)
     }
 
     private var detectedSongsSection: some View {
