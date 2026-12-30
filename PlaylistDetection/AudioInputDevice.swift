@@ -1,19 +1,12 @@
-//
-//  AudioInputDevice.swift
-//  PlaylistDetection
-//
-
 import CoreAudio
 import Foundation
 
-/// The user's choice in the audio input picker.
 enum AudioInputSelection: Hashable {
     case systemAudio
     case systemDefault
     case device(AudioInputDevice)
 }
 
-/// An audio input device available for recording, backed by a Core Audio device.
 struct AudioInputDevice: Identifiable, Hashable {
     let id: AudioDeviceID
     let name: String

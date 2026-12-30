@@ -90,7 +90,6 @@ struct ContentView: View {
         .disabled(detector.state == .listening)
     }
 
-    /// A live input level bar, dimmed between capture windows.
     private var inputLevelMeter: some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform")
@@ -295,7 +294,6 @@ private struct ExportedSong: Encodable {
     }
 }
 
-/// A plain-text file document used by `fileExporter` for CSV and JSON exports.
 private struct PlainTextDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.plainText, .commaSeparatedText, .json]
 

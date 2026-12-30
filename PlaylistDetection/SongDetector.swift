@@ -31,7 +31,6 @@ final class SongDetector {
 
     private(set) var state: State = .idle
 
-    /// The song currently being matched, if any.
     private(set) var currentMatch: SHMatchedMediaItem?
 
     /// All unique songs detected while listening, in order of detection.
@@ -42,18 +41,15 @@ final class SongDetector {
     /// The loudness of the incoming audio (0...1) while a capture window is running.
     private(set) var inputLevel: Float = 0
 
-    /// Whether audio is being recorded right now; capture windows alternate
-    /// with pauses between match attempts.
+    /// Whether audio is being recorded right now; capture windows alternate with pauses between match attempts.
     private(set) var isCapturing = false
 
-    /// The audio input devices currently available for recording.
     private(set) var availableInputs: [AudioInputDevice] = []
 
     /// The audio source to record from.
     var selectedInput: AudioInputSelection = .systemAudio
 
-    /// Stops listening when a previously detected song plays again,
-    /// which indicates the playlist has looped back to the start.
+    /// Stops listening when a previously detected song plays again, which indicates the playlist has looped back to the start.
     var stopWhenSongRepeats = false
 
     /// Automatically restarts listening when an error occurs.
