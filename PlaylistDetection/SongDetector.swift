@@ -1,8 +1,3 @@
-//
-//  SongDetector.swift
-//  PlaylistDetection
-//
-
 import Accelerate
 import AudioToolbox
 import AVFAudio
@@ -66,7 +61,7 @@ final class SongDetector {
 
     private let session = SHSession()
     private let audioEngine = AVAudioEngine()
-    private let systemAudioQueue = DispatchQueue(label: "dev.yannick.PlaylistDetection.systemAudio")
+    private let systemAudioQueue = DispatchQueue(label: "\(Bundle.main.bundleIdentifier ?? "PlaylistDetection").systemAudio")
     private var detectionTask: Task<Void, Never>?
 
     /// The audio recorded per match attempt; the Shazam catalog accepts 3–12 second query signatures.
