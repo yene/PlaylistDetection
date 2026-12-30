@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var detector = SongDetector()
     @State private var isExportingCSV = false
+    @State private var isExportingJSON = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -72,9 +73,10 @@ struct ContentView: View {
     private var inputPicker: some View {
         HStack {
             Picker("Audio Input", selection: $detector.selectedInput) {
-                Text("System Default").tag(nil as AudioInputDevice?)
+                Text("System Audio").tag(AudioInputSelection.systemAudio)
+                Text("System Default").tag(AudioInputSelection.systemDefault)
                 ForEach(detector.availableInputs) { input in
-                    Text(input.name).tag(Optional(input))
+                    Text(input.name).tag(AudioInputSelection.device(input))
                 }
             }
 
@@ -137,6 +139,9 @@ struct ContentView: View {
                     Button("Export CSV") {
                         isExportingCSV = true
                     }
+                    Button("Export JSON") {
+                        isExportingJSON = true
+                    }
                     Button("Clear") {
                         detector.clearDetectedSongs()
                     }
@@ -144,12 +149,22 @@ struct ContentView: View {
             }
             .fileExporter(
                 isPresented: $isExportingCSV,
-                document: CSVDocument(text: csv(for: detector.detectedSongs)),
+                document: PlainTextDocument(text: csv(for: detector.detectedSongs), contentType: .commaSeparatedText),
                 contentType: .commaSeparatedText,
                 defaultFilename: "Detected Songs"
             ) { result in
                 if case let .failure(error) = result {
                     print("CSV export failed: \(error.localizedDescription)")
+                }
+            }
+            .fileExporter(
+                isPresented: $isExportingJSON,
+                document: PlainTextDocument(text: json(for: detector.detectedSongs), contentType: .json),
+                contentType: .json,
+                defaultFilename: "Detected Songs"
+            ) { result in
+                if case let .failure(error) = result {
+                    print("JSON export failed: \(error.localizedDescription)")
                 }
             }
 
@@ -215,6 +230,19 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    private func json(for songs: [SHMatchedMediaItem]) -> String {
+        let exported = songs.map(ExportedSong.init)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(exported),
+              let string = String(data: data, encoding: .utf8)
+        else {
+            return "[]"
+        }
+        return string
+    }
+
     private func csv(for songs: [SHMatchedMediaItem]) -> String {
         var rows = ["Title,Artist,Album,ShazamID,ISRC"]
         for song in songs {
@@ -233,14 +261,50 @@ struct ContentView: View {
     }
 }
 
-/// A plain-text CSV file for `fileExporter`.
-private struct CSVDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.commaSeparatedText]
+private struct ExportedSong: Encodable {
+    let title: String?
+    let artist: String?
+    let subtitle: String?
+    let album: String?
+    let genres: [String]
+    let shazamID: String?
+    let appleMusicID: String?
+    let isrc: String?
+    let appleMusicURL: String?
+    let webURL: String?
+    let artworkURL: String?
+    let videoURL: String?
+    let explicitContent: Bool
+    let creationDate: Date?
+
+    init(_ item: SHMatchedMediaItem) {
+        title = item.title
+        artist = item.artist
+        subtitle = item.subtitle
+        album = item.albumName
+        genres = item.genres
+        shazamID = item.shazamID
+        appleMusicID = item.appleMusicID
+        isrc = item.isrc
+        appleMusicURL = item.appleMusicURL?.absoluteString
+        webURL = item.webURL?.absoluteString
+        artworkURL = item.artworkURL?.absoluteString
+        videoURL = item.videoURL?.absoluteString
+        explicitContent = item.explicitContent
+        creationDate = item.creationDate
+    }
+}
+
+/// A plain-text file document used by `fileExporter` for CSV and JSON exports.
+private struct PlainTextDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.plainText, .commaSeparatedText, .json]
 
     var text: String
+    var contentType: UTType
 
-    init(text: String) {
+    init(text: String, contentType: UTType = .plainText) {
         self.text = text
+        self.contentType = contentType
     }
 
     init(configuration: ReadConfiguration) throws {
@@ -250,6 +314,7 @@ private struct CSVDocument: FileDocument {
             throw CocoaError(.fileReadCorruptFile)
         }
         self.text = text
+        contentType = configuration.contentType
     }
 
     func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper {

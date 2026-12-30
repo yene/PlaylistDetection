@@ -6,6 +6,7 @@
 import Accelerate
 import AudioToolbox
 import AVFAudio
+import CoreAudio
 import Foundation
 import Observation
 import ShazamKit
@@ -22,11 +23,13 @@ final class SongDetector {
     enum DetectionError: LocalizedError {
         case microphoneAccessDenied
         case inputUnavailable
+        case systemAudioUnavailable(OSStatus)
 
         var errorDescription: String? {
             switch self {
             case .microphoneAccessDenied: "Microphone access was denied."
             case .inputUnavailable: "The selected audio input is unavailable."
+            case let .systemAudioUnavailable(status): "Couldn't capture system audio (error \(status))."
             }
         }
     }
@@ -51,8 +54,8 @@ final class SongDetector {
     /// The audio input devices currently available for recording.
     private(set) var availableInputs: [AudioInputDevice] = []
 
-    /// The input to record from; `nil` uses the system default input.
-    var selectedInput: AudioInputDevice?
+    /// The audio source to record from.
+    var selectedInput: AudioInputSelection = .systemAudio
 
     /// Stops listening when a previously detected song plays again,
     /// which indicates the playlist has looped back to the start.
@@ -63,6 +66,7 @@ final class SongDetector {
 
     private let session = SHSession()
     private let audioEngine = AVAudioEngine()
+    private let systemAudioQueue = DispatchQueue(label: "dev.yannick.PlaylistDetection.systemAudio")
     private var detectionTask: Task<Void, Never>?
 
     /// The audio recorded per match attempt; the Shazam catalog accepts 3–12 second query signatures.
@@ -77,8 +81,8 @@ final class SongDetector {
 
     func refreshAvailableInputs() {
         availableInputs = AudioInputDevice.allInputs()
-        if let selectedInput, !availableInputs.contains(selectedInput) {
-            self.selectedInput = nil
+        if case let .device(device) = selectedInput, !availableInputs.contains(device) {
+            selectedInput = .systemAudio
         }
     }
 
@@ -88,15 +92,17 @@ final class SongDetector {
         state = .listening
 
         detectionTask = Task {
-            guard await AVAudioApplication.requestRecordPermission() else {
-                errorMessage = DetectionError.microphoneAccessDenied.errorDescription
-                stopListening()
-                return
+            if selectedInput != .systemAudio {
+                guard await AVAudioApplication.requestRecordPermission() else {
+                    errorMessage = DetectionError.microphoneAccessDenied.errorDescription
+                    stopListening()
+                    return
+                }
             }
 
             while !Task.isCancelled {
                 do {
-                    let signature = try await recordSignature()
+                    let signature = try await recordCurrentSourceSignature()
                     let result = await session.result(from: signature)
 
                     switch result {
@@ -124,7 +130,7 @@ final class SongDetector {
 
                         if detectedSongs.contains(where: { $0.shazamID == item.shazamID }) {
                             if stopWhenSongRepeats, detectedSongs.last?.shazamID != item.shazamID {
-                                print("Detected song already added, we may reached the end of the playlist and want to stop")
+                                print("Detected song already added, we may have reached the end of the playlist and want to stop")
                                 stopListening()
                                 return
                             }
@@ -141,7 +147,7 @@ final class SongDetector {
                             print("Detection error \(shError.code) \(shError.localizedDescription)")
                             // Detection error SHErrorCode(rawValue: 201) The operation couldn’t be completed. (com.apple.ShazamKit error 201.)
 
-                            // TODO: handle the error properly, 202 should be shazam catalog not added to idnetifier
+                            // TODO: handle the error properly, 202 should be shazam catalog not added to identifier
                             switch shError.code {
                             // invalidAudioFormat 100
                             // audioDiscontinuity 101
@@ -166,8 +172,8 @@ final class SongDetector {
                                 errorMessage = shError.localizedDescription
                             }
                         } else {
-                            print("Unkown Error \(error.localizedDescription)")
-                            // Unkown Error The operation couldn’t be completed. (com.apple.ShazamCore error 102.)
+                            print("Unknown Error \(error.localizedDescription)")
+                            // Unknown Error The operation couldn’t be completed. (com.apple.ShazamCore error 102.)
                             errorMessage = error.localizedDescription
                         }
                         if keepRetryingOnError {
@@ -205,11 +211,23 @@ final class SongDetector {
         detectedSongs.removeAll()
     }
 
-    /// Records one window of audio from the selected input and converts it into a query signature.
-    private func recordSignature() async throws -> SHSignature {
+    /// Records one window of audio from the currently selected source.
+    private func recordCurrentSourceSignature() async throws -> SHSignature {
+        switch selectedInput {
+        case .systemAudio:
+            try await recordSystemAudioSignature()
+        case .systemDefault:
+            try await recordSignature(device: nil)
+        case let .device(device):
+            try await recordSignature(device: device)
+        }
+    }
+
+    /// Records one window of audio from a microphone/input device and converts it into a query signature.
+    private func recordSignature(device: AudioInputDevice?) async throws -> SHSignature {
         let inputNode = audioEngine.inputNode
-        if let selectedInput {
-            try setInputDevice(selectedInput.id, on: inputNode)
+        if let device {
+            try setInputDevice(device.id, on: inputNode)
         }
 
         let inputFormat = inputNode.inputFormat(forBus: 0)
@@ -236,6 +254,125 @@ final class SongDetector {
         isCapturing = true
         try await Task.sleep(for: attemptDuration)
         return collector.signature()
+    }
+
+    /// Records one window of global system audio using a Core Audio process tap.
+    private func recordSystemAudioSignature() async throws -> SHSignature {
+        let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        tapDescription.name = "PlaylistDetection System Audio Tap"
+        tapDescription.muteBehavior = .unmuted
+        tapDescription.isPrivate = true
+
+        var tapID = AudioObjectID(kAudioObjectUnknown)
+        let createTapStatus = AudioHardwareCreateProcessTap(tapDescription, &tapID)
+        guard createTapStatus == noErr else {
+            throw DetectionError.systemAudioUnavailable(createTapStatus)
+        }
+
+        var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
+        var ioProcID: AudioDeviceIOProcID?
+        defer {
+            if let ioProcID, aggregateDeviceID != kAudioObjectUnknown {
+                AudioDeviceStop(aggregateDeviceID, ioProcID)
+                AudioDeviceDestroyIOProcID(aggregateDeviceID, ioProcID)
+            }
+            if aggregateDeviceID != kAudioObjectUnknown {
+                AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
+            }
+            AudioHardwareDestroyProcessTap(tapID)
+            isCapturing = false
+            inputLevel = 0
+        }
+
+        var tapFormat = AudioStreamBasicDescription()
+        var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var formatAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let formatStatus = AudioObjectGetPropertyData(tapID, &formatAddress, 0, nil, &formatSize, &tapFormat)
+        guard formatStatus == noErr,
+              let inputFormat = AVAudioFormat(streamDescription: &tapFormat),
+              let collector = SignatureCollector(inputFormat: inputFormat)
+        else {
+            throw DetectionError.systemAudioUnavailable(formatStatus == noErr ? -1 : formatStatus)
+        }
+
+        let aggregateDescription: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "PlaylistDetection Tap Aggregate",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [
+                [kAudioSubTapUIDKey: tapDescription.uuid.uuidString],
+            ],
+        ]
+
+        let createAggregateStatus = AudioHardwareCreateAggregateDevice(
+            aggregateDescription as CFDictionary,
+            &aggregateDeviceID
+        )
+        guard createAggregateStatus == noErr else {
+            throw DetectionError.systemAudioUnavailable(createAggregateStatus)
+        }
+
+        let ioProcStatus = AudioDeviceCreateIOProcIDWithBlock(
+            &ioProcID,
+            aggregateDeviceID,
+            systemAudioQueue
+        ) { [weak self] _, inInputData, _, _, _ in
+            guard let buffer = Self.pcmBuffer(copying: inInputData, format: inputFormat) else { return }
+            collector.append(buffer)
+            let level = Self.normalizedLevel(of: buffer)
+            Task { @MainActor in
+                self?.inputLevel = level
+            }
+        }
+        guard ioProcStatus == noErr, let ioProcID else {
+            throw DetectionError.systemAudioUnavailable(ioProcStatus)
+        }
+
+        let startStatus = AudioDeviceStart(aggregateDeviceID, ioProcID)
+        guard startStatus == noErr else {
+            throw DetectionError.systemAudioUnavailable(startStatus)
+        }
+
+        isCapturing = true
+        try await Task.sleep(for: attemptDuration)
+        return collector.signature()
+    }
+
+    /// Copies a Core Audio buffer list into a standalone `AVAudioPCMBuffer`.
+    private nonisolated static func pcmBuffer(
+        copying bufferListPointer: UnsafePointer<AudioBufferList>,
+        format: AVAudioFormat
+    ) -> AVAudioPCMBuffer? {
+        let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: bufferListPointer))
+        guard let firstBuffer = inputBuffers.first else { return nil }
+
+        let bytesPerFrame = Int(format.streamDescription.pointee.mBytesPerFrame)
+        guard bytesPerFrame > 0 else { return nil }
+        let frameCount = AVAudioFrameCount(Int(firstBuffer.mDataByteSize) / bytesPerFrame)
+        guard frameCount > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)
+        else {
+            return nil
+        }
+
+        buffer.frameLength = frameCount
+        let destinationBuffers = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        for index in 0 ..< min(inputBuffers.count, destinationBuffers.count) {
+            guard let source = inputBuffers[index].mData,
+                  let destination = destinationBuffers[index].mData
+            else {
+                continue
+            }
+            let byteCount = min(Int(inputBuffers[index].mDataByteSize), Int(destinationBuffers[index].mDataByteSize))
+            memcpy(destination, source, byteCount)
+        }
+        return buffer
     }
 
     /// Points the engine's input unit at a specific Core Audio device.
